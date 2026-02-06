@@ -4,11 +4,10 @@ from torchvision import datasets, transforms
 from torch.utils.data import DataLoader
 
 # Costanti
-BATCH_SIZE = 32
 IMAGE_SIZE = 224
 DATA_DIR = "data/tomato_dataset" # Percorso della cartella scaricata
 
-def get_data_loaders():
+def get_data_loaders(batch_size_def=32):
     """
     Questa funzione prepara i generatori di dati (DataLoader) per Train, Val e Test.
     Restituisce: train_loader, val_loader, test_loader, class_names
@@ -53,9 +52,9 @@ def get_data_loaders():
 
     # 3. CREAZIONE DEI DATALOADER
     # num_workers=0 è più sicuro su Windows per evitare errori multiprocesso
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, num_workers=0)
-    valid_loader = DataLoader(valid_dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=0)
-    test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=0)
+    train_loader = DataLoader(train_dataset, batch_size=batch_size_def, shuffle=True, num_workers=0)
+    valid_loader = DataLoader(valid_dataset, batch_size=batch_size_def, shuffle=False, num_workers=0)
+    test_loader = DataLoader(test_dataset, batch_size=batch_size_def, shuffle=False, num_workers=0)
 
     return train_loader, valid_loader, test_loader, class_names
 
