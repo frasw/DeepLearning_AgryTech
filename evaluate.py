@@ -1,3 +1,17 @@
+"""
+EVALUATION SCRIPT
+=================
+This script assesses the performance of trained models on the Validation Set.
+It performs the following tasks:
+1. Loads the trained weights for both Custom CNN and ResNet-18.
+2. Generates predictions on unseen data.
+3. Computes classification metrics (Precision, Recall, F1-Score).
+4. Plots and saves Confusion Matrices to the 'results' directory.
+
+Author: Francesco Simbola
+"""
+
+import os
 import torch
 import torch.nn as nn
 from torchvision import models
@@ -8,68 +22,84 @@ import pandas as pd
 import numpy as np
 from tqdm import tqdm
 
-# Importiamo le tue dipendenze
-from data_loader import get_data_loaders
-from CNN_model_custom import CustomCNN # Assicurati che il file si chiami così
+# Local Imports
+from utils.data_loader import get_data_loaders
+from models.CNN_model_custom import CustomCNN
 
-# --- CONFIGURAZIONE ---
+# --- 1. CONFIGURATION ---
 BATCH_SIZE = 64
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-CLASSES = [
-    'Bacterial_spot', 'Early_blight', 'Late_blight', 'Leaf_Mold', 
-    'Septoria_leaf_spot', 'Spider_mites', 'Target_Spot', 
-    'Yellow_Leaf_Curl', 'Mosaic_virus', 'Healthy'
-]
-# (Nota: Assicurati che l'ordine delle classi sia quello usato dal DataLoader. 
-# Lo recupereremo dinamicamente per sicurezza).
 
-# Nomi file con pesi salvati
-CUSTOM_CNN_WEIGHTS = "custom_cnn_tomato_32_Best.pth"
-TL_CNN_WEIGHTS = "resnet18_tomato_transfer.pth"
+# Paths to trained weights
+CUSTOM_CNN_WEIGHTS = "saved_models/custom_cnn_tomato_32_Best.pth"
+TL_CNN_WEIGHTS = "saved_models/resnet18_tomato_transfer.pth"
+
+# Output directory for graphs and reports
+RESULTS_DIR = "results"
+CUSTOM_REPORT = "report_custom.txt"
+
 
 def load_custom_model(path, num_classes):
-    """Ricostruisce la CustomCNN e carica i pesi salvati."""
+    """
+    Reconstructs the CustomCNN architecture and loads trained weights.
+    """
+
+    print(f"Loading Custom CNN from: {path}")
     model = CustomCNN(num_classes=num_classes)
+
+    # Loading weigths from .pth file
     model.load_state_dict(torch.load(path, map_location=DEVICE))
     model.to(DEVICE)
-    model.eval() # IMPORTANTE: Disabilita Dropout per la valutazione
+    model.eval() # IMPORTANT: Disables Dropout/BatchNorm for inference
+
     return model
 
 def load_transfer_model(path, num_classes):
-    """Ricostruisce la ResNet18 modificata e carica i pesi salvati."""
-    # 1. Ricreiamo l'architettura identica a quella usata nel training
-    model = models.resnet18(weights=None) # Non serve scaricare i pesi, tanto li sovrascriviamo
+    """
+    Reconstructs the modified ResNet-18 architecture and loads trained weights.
+    """    
+    
+    print(f"Loading ResNet-18 from: {path}")
+    
+    # 1. Recreate the architecture used during training
+    model = models.resnet18(weights=None) # No need to download ImageNet weights
     num_ftrs = model.fc.in_features
+
+    # Replace the head with the correct number of classes
     model.fc = nn.Linear(num_ftrs, num_classes)
     
-    # 2. Carichiamo i pesi dal file .pth
+    # 2. Load the state dictionary
     model.load_state_dict(torch.load(path, map_location=DEVICE))
     model.to(DEVICE)
     model.eval()
+
     return model
 
 def get_predictions(model, loader):
     """
-    Passa tutto il dataset nel modello e raccoglie:
-    - Tutte le predizioni (y_pred)
-    - Tutte le etichette reali (y_true)
+    Runs inference on the entire dataset and collects predictions.
+    Returns:
+        y_true: Array of actual labels
+        y_pred: Array of predicted labels
     """
+
     y_true = []
     y_pred = []
     
-    print("Generazione predizioni in corso...")
-    with torch.no_grad(): # Non calcoliamo gradienti (risparmia memoria e tempo)
-        for images, labels in tqdm(loader):
+    print("Running inference...")
+
+    with torch.no_grad(): # Disable gradient calculation for efficiency
+        for images, labels in tqdm(loader, desc="Evaluating Phase"):
             images = images.to(DEVICE)
             labels = labels.to(DEVICE) # Etichette reali (numeri 0-9)
             
             # Forward pass
             outputs = model(images)
             
-            # Otteniamo la classe con probabilità più alta
+            # Get the class index with the highest probability
             _, predicted = torch.max(outputs, 1)
             
-            # Spostiamo su CPU e aggiungiamo alla lista
+            # Move to CPU and store
             y_pred.extend(predicted.cpu().numpy())
             y_true.extend(labels.cpu().numpy())
             
@@ -77,83 +107,107 @@ def get_predictions(model, loader):
 
 def plot_confusion_matrix(y_true, y_pred, classes, title, filename):
     """
-    Disegna e salva la Matrice di Confusione usando Seaborn.
+    Generates and saves a Confusion Matrix using Seaborn.
     """
-    # Calcolo della matrice
+
+    # Compute matrix
     cm = confusion_matrix(y_true, y_pred)
     
-    # Setup del grafico
+    # Plot setup
     plt.figure(figsize=(12, 10))
     
-    # Heatmap
-    # annot=True scrive i numeri nelle celle
-    # fmt='d' formatta come interi
-    # cmap='Blues' usa scala di blu
+    # Heatmap configuration:
+    # annot = True   : Show numbers in cells
+    # fmt   = 'd'    : Integer formatting
+    # cmap  = 'Blues': Blue color scale
     sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', 
                 xticklabels=classes, yticklabels=classes)
     
-    plt.title(f'Matrice di Confusione - {title}')
-    plt.ylabel('Classe Reale (True Label)')
-    plt.xlabel('Classe Predetta (Predicted Label)')
-    plt.xticks(rotation=45, ha='right') # Ruota le etichette sotto per leggerle meglio
-    
-    # Salvataggio
+    plt.title(f'Confusion Matrix - {title}')
+    plt.ylabel('True Label')
+    plt.xlabel('Predicted Label')
+    plt.xticks(rotation=45, ha='right') # Rotate x-labels for readability
+
     plt.tight_layout()
-    plt.savefig(filename)
-    print(f"Grafico salvato: {filename}")
+    
+    # Ensure output directory exists
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+    full_path = os.path.join(RESULTS_DIR, filename)
+
+    # Saving    
+    plt.savefig(full_path)
+    print(f"Graph saved to: {full_path}")
     plt.close()
 
+def save_report(report_text, filename):
+    """
+    Saves the classification report text to a file.
+    """
+
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+    full_path = os.path.join(RESULTS_DIR, filename)
+
+    with open(full_path, "w") as f:
+        f.write(report_text)
+
+    print(f"Report saved to: {full_path}")
+
 def main():
-    # 1. Carichiamo i dati (Usiamo il Validation Set per avere statistica solida)
-    # Nota: get_data_loaders restituisce (train, val, test, classes)
-    _, val_loader, _, class_names = get_data_loaders(batch_size_def=BATCH_SIZE)
+    # 1. Load Data
+    # We use the Validation Set to evaluate performance on unseen data
+    print("Initializing Data Loaders...")
+    _, val_loader, _, class_names = get_data_loaders(batch_size_def = BATCH_SIZE)
     
-    # Puliamo i nomi delle classi (tolgo "Tomato___") per leggere meglio i grafici
+    # Clean class names for better plotting (remove 'Tomato___' prefix)
     clean_class_names = [c.replace('Tomato___', '') for c in class_names]
-    print(f"Classi rilevate: {clean_class_names}")
+    print(f"Classes detected: {len(clean_class_names)}")
 
-    # --- ANALISI 1: CUSTOM CNN ---
-    print("\n--- VALUTAZIONE CUSTOM CNN ---")
-    try:
-        custom_model = load_custom_model(CUSTOM_CNN_WEIGHTS, len(class_names))
-        y_true, y_pred = get_predictions(custom_model, val_loader)
-        
-        # Report Testuale (Precision, Recall, F1)
-        print("\nClassification Report (Custom CNN):")
-        report_custom = classification_report(y_true, y_pred, target_names=clean_class_names)
-        print(report_custom)
-        
-        # Matrice Grafica
-        plot_confusion_matrix(y_true, y_pred, clean_class_names, 
-                              "Custom CNN", "confusion_matrix_custom.png")
-        
-        # Salviamo il report su file per il LaTeX
-        with open("report_custom.txt", "w") as f:
-            f.write(report_custom)
-
-    except FileNotFoundError:
-        print("File ",{CUSTOM_CNN_WEIGHTS}," non trovato. Salto questo modello.")
-
-    # --- ANALISI 2: TRANSFER LEARNING (RESNET18) ---
-    print("\n--- VALUTAZIONE RESNET18 (TRANSFER) ---")
-    try:
-        resnet_model = load_transfer_model(TL_CNN_WEIGHTS, len(class_names))
-        y_true_res, y_pred_res = get_predictions(resnet_model, val_loader)
-        
-        # Report Testuale
-        print("\nClassification Report (ResNet18):")
-        report_resnet = classification_report(y_true_res, y_pred_res, target_names=clean_class_names)
-        print(report_resnet)
-        
-        # Matrice Grafica
-        plot_confusion_matrix(y_true_res, y_pred_res, clean_class_names, 
-                              "ResNet18 Transfer Learning", "confusion_matrix_resnet.png")
-        
-        with open("report_resnet.txt", "w") as f:
-            f.write(report_resnet)
+    # --- EVALUATION 1: CUSTOM CNN ---
+    print("\n--- EVALUATING CUSTOM CNN ---")
+    if os.path.exists(CUSTOM_CNN_WEIGHTS):
+        try:
+            custom_model = load_custom_model(CUSTOM_CNN_WEIGHTS, len(class_names))
+            y_true, y_pred = get_predictions(custom_model, val_loader)
             
-    except FileNotFoundError:
-        print("File 'resnet18_tomato_transfer.pth' non trovato. Salto questo modello.")
+            # Text Report (Precision, Recall, F1)
+            print("\nClassification Report (Custom CNN):")
+            report_custom = classification_report(y_true, y_pred, target_names = clean_class_names)
+            print(report_custom)
+            save_report(report_custom, CUSTOM_REPORT)
+            
+            # Graphical Matrix
+            plot_confusion_matrix(y_true, y_pred, clean_class_names, 
+                                  "Custom CNN", "confusion_matrix_custom.png")
+
+        except Exception as e:
+            print(f"Error evaluating Custom CNN: {e}")
+    
+    else:
+        print(f"WARNING: Weights file not found at {CUSTOM_CNN_WEIGHTS}")
+
+
+    # --- EVALUATION 2: TRANSFER LEARNING (RESNET18) ---
+    print("\n--- EVALUATING RESNET-18 ---")
+    if os.path.exists(TL_CNN_WEIGHTS):
+        try:
+            resnet_model = load_transfer_model(TL_CNN_WEIGHTS, len(class_names))
+            y_true_res, y_pred_res = get_predictions(resnet_model, val_loader)
+            
+            # Text Report
+            print("\nClassification Report (ResNet-18):")
+            report_resnet = classification_report(y_true_res, y_pred_res, target_names = clean_class_names)
+            print(report_resnet)
+            save_report(report_resnet, "report_resnet.txt")
+            
+            # Graphical Matrix
+            plot_confusion_matrix(y_true_res, y_pred_res, clean_class_names, 
+                                  "ResNet-18 Transfer Learning", "confusion_matrix_resnet.png")
+            
+        except Exception as e:
+            print(f"Error evaluating ResNet-18: {e}")
+
+    else:
+        print(f"WARNING: Weights file not found at {TL_CNN_WEIGHTS}")
 
 if __name__ == "__main__":
     main()

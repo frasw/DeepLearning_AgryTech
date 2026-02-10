@@ -1,0 +1,23 @@
+# Dataset
+data/
+data_OLD/
+
+# Ambienti Virtuali
+venv/
+env/
+.env
+
+# File temporanei Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Pesi dei modelli
+saved_models/*.pth
+
+# File di sistema
+.DS_Store
+Thumbs.db
+
+# Log ed Errori
+*.log

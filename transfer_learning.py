@@ -1,132 +1,126 @@
+"""
+TRANSFER LEARNING SCRIPT (ResNet-18)
+====================================
+This script implements a Transfer Learning approach using a pre-trained ResNet-18.
+The strategy involves:
+1. Loading the ResNet-18 architecture with ImageNet weights.
+2. Freezing the convolutional base (feature extractor).
+3. Replacing the final Fully Connected layer (Head).
+4. Fine-tuning only the new head on the Tomato dataset.
+
+Author: Francesco Simbola
+"""
+
+import os
 import torch
 import torch.nn as nn
 import torch.optim as opt
 from torchvision import models # Libreria che contiene i modelli famosi (ResNet, VGG, AlexNet...)
 from tqdm import tqdm
-from data_loader import get_data_loaders
+from utils.data_loader import get_data_loaders
 
-# --- 1. SETUP COSTANTI ---
+# Import the shared validation function
+from utils.training_utils import validate
+
+# --- 1. HYPERPARAMETERS & SETUP ---
 LEARNING_RATE = 0.001
-NUM_EPOCHS = 10 
-BATCH_SIZE = 64 # ResNet è più pesante della Custom, 64 è un buon compromesso per la VRAM
+NUM_EPOCHS = 10
+BATCH_SIZE = 64
 
-# Rilevamento Hardware: Se hai CUDA (NVIDIA) usa quello, altrimenti CPU
+# Paths
+WEIGHTS_SAVE_PATH = "saved_models/resnet18_tomato_transfer.pth"
+
+# Device Configuration
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print(f"Training Transfer Learning su dispositivo: {device}")
+print(f"Running Transfer Learning on: {device}")
 
 def build_resnet18_transfer(num_classes):
     """
-    Questa funzione prende il cervello di ResNet18 (già istruito) 
-    e lo adatta per riconoscere i nostri pomodori.
+    Modifies a pre-trained ResNet-18 for the specific classification task.
     """
     
-    # STEP A: SCARICAMENTO DEL "CERVELLO"
-    # Carichiamo ResNet18 con i pesi 'DEFAULT' (addestrati su ImageNet).
-    # La rete scaricata sa già riconoscere linee, curve, occhi, peli, texture complesse.
-    print("Scaricamento pesi pre-addestrati ResNet18...")
+    # Download Model
+    print("Downloading ResNet-18 (ImageNet weights)...")
     model = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
 
-    # STEP B: CONGELAMENTO (FREEZING)
-    # Questa è la chiave del Transfer Learning.
-    # Blocchiamo tutti i parametri (pesi) della rete affinché non vengano modificati.
-    # Non vogliamo che la rete "dimentichi" come si vedono i bordi mentre impara i pomodori.
+    # Freeze Base Layers
     for param in model.parameters():
-        param.requires_grad = False # False = "Non calcolare gradienti, non aggiornare questo peso"
+        param.requires_grad = False # False -> "Don't Compute gradients, don't update this weight"
 
-    # STEP C: CHIRURGIA (Sostituzione dell'ultimo layer)
-    # ResNet18 originale finisce con un layer 'fc' (Fully Connected) che ha:
-    # - Input: 512 features (estratte dai layer precedenti)
-    # - Output: 1000 classi (cani, gatti, auto, ecc...)
-    
-    # 1. Leggiamo quante features entrano nell'ultimo layer (sono 512 per ResNet18)
+    # Replace Classifier Head
     num_ftrs = model.fc.in_features
-    
-    # 2. Sostituiamo il layer 'fc' vecchio con uno NUOVO.
-    # IMPORTANTE: I nuovi layer creati da zero hanno di default requires_grad=True (quindi si addestrano!)
-    # Creiamo un collegamento da 512 (input) a 'num_classes' (10, i nostri pomodori).
     model.fc = nn.Linear(num_ftrs, num_classes)
     
     return model
 
 def train_transfer_model():
-    # 1. CARICAMENTO DATI
-    # Usiamo il tuo data_loader collaudato
-    train_loader, val_loader, test_loader, classes = get_data_loaders(batch_size_def=BATCH_SIZE)
+    """
+    Main execution function for Transfer Learning training.
+    """
+
+    # 1. Data Loading
+    print("Loading dataset...")
+    train_loader, val_loader, test_loader, classes = get_data_loaders(batch_size_def = BATCH_SIZE)
     
-    # 2. COSTRUZIONE MODELLO
-    # Chiamiamo la funzione che fa la "chirurgia"
+    # 2. Model Construction
+    print(f"Building Transfer Learning model for {len(classes)} classes...")
     model = build_resnet18_transfer(num_classes=len(classes))
-    model = model.to(device) # Spostiamo il Frankenstein sulla GPU
+    model = model.to(device)
 
-    # 3. DEFINIZIONE REGOLE
+    # 3. Setup
     criterion = nn.CrossEntropyLoss()
-    
-    # 4. OTTIMIZZATORE (ATTENZIONE QUI!)
-    # Passiamo ad Adam SOLO i parametri di 'model.fc' (la testa nuova).
-    # Perché? Perché il resto della rete è congelato (requires_grad=False).
-    # Sarebbe inutile dire ad Adam di guardare pesi che tanto non può cambiare.
-    optimizer = opt.Adam(model.fc.parameters(), lr=LEARNING_RATE)
 
-    # --- 5. TRAINING LOOP (Identico alla Custom CNN) ---
-    print(f"\nInizio Training ResNet18 per {NUM_EPOCHS} epoche...")
+    # Optimize ONLY the new head
+    optimizer = opt.Adam(model.fc.parameters(), lr = LEARNING_RATE)
+
+    # --- 4. TRAINING LOOP ---
+    print(f"\nStarting training for {NUM_EPOCHS} epochs...")
     
     for epoch in range(NUM_EPOCHS):
         print(f"\nEpoch {epoch+1}/{NUM_EPOCHS}")
         
-        # FASE TRAINING
-        model.train() # Nota: Anche se congelata, model.train() serve per gestire Dropout/BatchNorm correttamente
+        model.train() # Necessary for Dropout/BatchNorm logic
         running_loss = 0.0
         correct_preds = 0
         total_preds = 0
 
-        for images, labels in tqdm(train_loader, desc="Training"):
+        for images, labels in tqdm(train_loader, desc = "Training Phase"):
             images, labels = images.to(device), labels.to(device)
             
             optimizer.zero_grad()       # Pulisci i gradienti vecchi
-            outputs = model(images)     # Forward (La parte congelata estrae features, la testa classifica)
-            loss = criterion(outputs, labels) # Calcola errore
-            loss.backward()             # Backward (Calcola gradienti SOLO per la testa)
-            optimizer.step()            # Aggiorna pesi SOLO della testa
+            outputs = model(images)     # Forward (The freezed parts extracts features, the head classificate them)
+            loss = criterion(outputs, labels) # Compute error
+            loss.backward()             # Backward (Compute gradients ONLY for head)
+            optimizer.step()            # Update ONLY head weights
             
-            # Statistiche
+            # G. Metrics Tracking
+            # Multiply by batch size to get total loss for this batch
             running_loss += loss.item() * images.size(0)
+
+            # Get the predicted class (index with highest probability)
             _, predicted = torch.max(outputs, 1)
             total_preds += labels.size(0)
             correct_preds += (predicted == labels).sum().item()
 
+        # Calculate epoch metrics
         epoch_loss = running_loss / len(train_loader.dataset)
         epoch_acc = correct_preds / total_preds
+
         print(f"Train Loss: {epoch_loss:.4f} | Train Acc: {epoch_acc:.4f}")
         
-        # FASE VALIDATION (Esame)
-        validate(model, val_loader, criterion)
+        # Validation Phase (using shared util)
+        validate(model, val_loader, criterion, device)
 
-    # 6. SALVATAGGIO
-    print("\nTraining Transfer Learning completato.")
-    torch.save(model.state_dict(), "resnet18_tomato_transfer.pth")
-    print("Modello salvato come 'resnet18_tomato_transfer.pth'")
+    print("\nTransfer Learning completed.")
 
-def validate(model, loader, criterion):
-    """ Funzione di validazione standard (uguale a prima) """
-    model.eval()
-    val_loss = 0.0
-    correct = 0
-    total = 0
-    
-    with torch.no_grad(): # Niente gradienti qui!
-        for images, labels in loader:
-            images, labels = images.to(device), labels.to(device)
-            outputs = model(images)
-            loss = criterion(outputs, labels)
-            
-            val_loss += loss.item() * images.size(0)
-            _, predicted = torch.max(outputs, 1)
-            total += labels.size(0)
-            correct += (predicted == labels).sum().item()
-            
-    avg_loss = val_loss / len(loader.dataset)
-    accuracy = correct / total
-    print(f"Val Loss:   {avg_loss:.4f} | Val Acc:   {accuracy:.4f}")
+    # 5. Save Model
+    # Create directory if it doesn't exist
+    os.makedirs("saved_models", exist_ok=True)
+
+    # Save the learned parameters (weights)
+    torch.save(model.state_dict(), WEIGHTS_SAVE_PATH)
+    print(f"Model saved to: '{WEIGHTS_SAVE_PATH}'")
+
 
 if __name__ == "__main__":
     train_transfer_model()

@@ -1,122 +1,190 @@
+"""
+COMPARATIVE XAI ANALYSIS SCRIPT
+===============================
+This script performs targeted feature map visualization for specific "problematic" classes.
+It is designed to investigate classification ambiguity by comparing how the model 
+perceives visually similar classes (e.g., 'Spider Mites' vs 'Target Spot').
+
+Key Features:
+1. Iterates through a predefined list of target classes.
+2. Searches the Test Set for the first occurrence of each target.
+3. Generates side-by-side visualizations (Input Image + Feature Maps).
+4. Saves the results to the 'results' directory for comparative analysis.
+
+Author: Francesco Simbola
+"""
+
+import os
 import torch
 import torch.nn as nn
 import matplotlib.pyplot as plt
-import numpy as np
-from torchvision import transforms
-from PIL import Image
-import os
 import matplotlib.gridspec as gridspec
+import numpy as np
 
-# Importiamo la tua architettura
-from CNN_model_custom import CustomCNN
-from data_loader import get_data_loaders
+from models.CNN_model_custom import CustomCNN
+from utils.data_loader import get_data_loaders
 
-# Nomi file con pesi salvati
-CUSTOM_CNN_WEIGHTS = "custom_cnn_tomato_32_Best.pth"
-
-# --- CONFIGURAZIONE ---
-MODEL_PATH = CUSTOM_CNN_WEIGHTS
+# --- 1. CONFIGURATION ---
+CUSTOM_CNN_WEIGHTS = "saved_models/custom_cnn_tomato_32_Best.pth"
+OUTPUT_DIR = "results"
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# List of targets to analyze
+# Format: (Dataset_Class_Name, Output_Filename, Plot_Title)
+TARGETS = [
+    (
+        "Tomato___Spider_mites Two-spotted_spider_mite", 
+        "feature_maps_spider_mites.png",
+        "AMBIGUOUS CASE: Spider Mites"
+    ),
+    (
+        "Tomato___Target_Spot", 
+        "feature_maps_target_spot.png",
+        "AMBIGUOUS CASE: Target Spot"
+    )
+]
 
 def normalize_image_for_plot(img_tensor):
     """
-    Converte un tensore normalizzato (per la rete) in un'immagine visibile (per noi).
-    Inverte la normalizzazione ImageNet.
+    Reverses ImageNet normalization for visualization.
+    Args:
+        img_tensor: Normalized tensor [C, H, W]
+    Returns:
+        np.array: RGB image [H, W, C] in range [0, 1]
     """
+
+    # Resest colors in himan visible range
     mean = np.array([0.485, 0.456, 0.406])
     std = np.array([0.229, 0.224, 0.225])
     
-    img = img_tensor.cpu().numpy().transpose((1, 2, 0)) # Da (C,H,W) a (H,W,C)
+    img = img_tensor.cpu().numpy().transpose((1, 2, 0)) # From (C,H,W) to (H,W,C)
     img = std * img + mean # Un-normalize
-    img = np.clip(img, 0, 1) # Assicura che i valori siano tra 0 e 1
+    img = np.clip(img, 0, 1)
+
     return img
 
-def visualize_feature_maps():
-    print("Caricamento dati...")
-    # Usiamo batch_size=1 per scorrere le immagini una ad una
-    _, _, test_loader, classes = get_data_loaders(batch_size_def=1)
+def process_single_class(model, test_loader, classes, target_class_name, output_filename, title_text):
+    """
+    Core function: Searches for a specific class, extracts features, and saves the plot.
+    """
+
+    print(f"\n--- Elaborazione classe: {target_class_name} ---")
     
-    # --- MODIFICA: CERCHIAMO UNA CLASSE SPECIFICA ---
-    target_class_name = "Tomato___Spider_mites Two-spotted_spider_mite" # La classe simile a quella difficile
-    print(f"Sto cercando un'immagine di: {target_class_name}...")
-    
+    # 1. Search for the image in the loader
     found_image = None
     found_label = None
     
-    # Scorriamo il test loader finché non troviamo la classe giusta
+    # Iterate through the loader until we find the target class
     for images, labels in test_loader:
+
+        # Batch size is 1, so we check index 0
         current_idx = labels[0].item()
         current_class = classes[current_idx]
         
         if current_class == target_class_name:
-            found_image = images[0] # Tensore [3, 224, 224]
+            found_image = images[0]
             found_label = current_idx
-            print("Trovata!")
+            print("Image found!")
             break
     
     if found_image is None:
-        print(f"Non ho trovato nessuna immagine per {target_class_name} nel Test Set.")
+        print(f"WARNING: No image found for class {target_class_name}")
         return
 
     original_image = found_image
-    class_name = classes[found_label].replace("Tomato___", "")
-    print(f"Immagine selezionata: {class_name}")
+    class_name_clean = classes[found_label].replace("Tomato___", "")
 
-    # 2. Carichiamo il Modello
-    print("Caricamento modello...")
-    model = CustomCNN(num_classes=len(classes))
-    model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE))
-    model.to(DEVICE)
-    model.eval()
-
-    # 3. GLI HOOKS (Uguale a prima)
+    # 2. Setup Hooks (Feature Extraction)
     feature_maps = []
+    
     def hook_fn(module, input, output):
         feature_maps.append(output)
     
+    # Automatically find the first Conv2d layer
     target_layer = None
     for name, module in model.named_modules():
         if isinstance(module, nn.Conv2d):
             target_layer = module
             break
     
-    if target_layer is None: return
+    if target_layer is None:
+        print("Error: No Conv2d layer found.")
+        return
+
+    # Attach the hook
     handle = target_layer.register_forward_hook(hook_fn)
 
-    # 4. Forward Pass
-    # Dobbiamo rimettere la dimensione batch [1, 3, 224, 224]
+    # 3. Forward Pass
     input_tensor = original_image.unsqueeze(0).to(DEVICE)
-    
     with torch.no_grad():
         model(input_tensor)
+    
+    # Clean up hook
     handle.remove()
 
-    # 5. Visualizzazione (Uguale a prima)
+    # 4. Visualization
     activation = feature_maps[0][0]
     num_filters = activation.shape[0]
     
-    print(f"Visualizzazione di {num_filters} feature maps...")
     fig = plt.figure(figsize=(20, 8))
-    gs = gridspec.GridSpec(4, 11, figure=fig)
+
+    # GridSpec: 4 rows, 11 columns
+    gs = gridspec.GridSpec(4, 11, figure=fig) 
     
-    ax_orig = fig.add_subplot(gs[:, 0:3])
+    # Plot Original Image (Left - 3 columns)
+    ax_orig = fig.add_subplot(gs[:, 0:3]) # Prendi tutte le righe e le prime 3 colonne, crea il riquadro grande a sinistra
     ax_orig.imshow(normalize_image_for_plot(original_image))
-    ax_orig.set_title(f"CASO AMBIGUO\nClasse: {class_name}", fontsize=14, fontweight='bold', color='red')
+    ax_orig.set_title(f"{title_text}\n({class_name_clean})", fontsize=14, fontweight='bold', color='red')
     ax_orig.axis('off')
     
+    # Plot Filters (Right - 8 columns)
     for i in range(num_filters):
         row = i // 8
         col = i % 8
-        ax = fig.add_subplot(gs[row, col + 3]) 
+        ax = fig.add_subplot(gs[row, col + 3])
+
         filter_img = activation[i].cpu().numpy()
         ax.imshow(filter_img, cmap='viridis')
         ax.axis('off')
 
-    plt.suptitle(f"Analisi Feature Maps su Classe Critica: {class_name}", fontsize=18)
+    plt.suptitle(f"Feature Map Analysis: {class_name_clean}", fontsize=18)
     plt.tight_layout()
-    plt.savefig("feature_maps_spider_mites.png")
-    print("Immagine salvata come 'feature_maps_spider_mites.png'")
-    plt.show()
+    
+    # Save Output
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    full_output_path = os.path.join(OUTPUT_DIR, output_filename)
+    plt.savefig(full_output_path)
+
+    print(f"Saved: {full_output_path}")
+    plt.close() # Free memory
+
+def main():
+    print("Initializing Data Loaders...")
+
+    # Load dataset once (Batch size 1 to iterate image by image)
+    _, _, test_loader, classes = get_data_loaders(batch_size_def=1)
+
+    print("Loading Model...")
+    model = CustomCNN(num_classes=len(classes))
+    
+    # Check path existence
+    if not os.path.exists(CUSTOM_CNN_WEIGHTS):
+        print(f"ERROR: Weights file not found at {CUSTOM_CNN_WEIGHTS}")
+        return
+
+    model.load_state_dict(torch.load(CUSTOM_CNN_WEIGHTS, map_location=DEVICE))
+    model.to(DEVICE)
+    model.eval()
+
+    # --- PROCESS TARGETS ---
+    for target_class, filename, title in TARGETS:
+        # Note: We iterate the same loader multiple times. 
+        # Since it's a generator, ideally we should re-instantiate it or reset it, 
+        # but for small validation sets, iterating a fresh loop usually works fine 
+        # as get_data_loaders returns a fresh DataLoader object.
+        process_single_class(model, test_loader, classes, target_class, filename, title)
+
+    print("\nBatch generation completed.")
 
 if __name__ == "__main__":
-    visualize_feature_maps()
+    main()
